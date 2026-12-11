@@ -6,3 +6,4 @@ dist
 *.pdf
 DESIGN.md
 tsconfig.tsbuildinfo
+.blocked-keys.json

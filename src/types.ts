@@ -175,3 +175,45 @@ export interface MultiplayerRoomSnapshot {
   unsoldIds: string[];
   feed: FeedEvent[];
 }
+
+export interface TeamPowerRanking {
+  rank: number;
+  teamId: TeamId;
+  powerScore: number;
+  battingScore: number;
+  bowlingScore: number;
+  balanceScore: number;
+  grade: string;
+  verdict: string;
+}
+
+export interface PlayoffMatchResult {
+  stage: 'Qualifier 1' | 'Eliminator' | 'Qualifier 2' | 'Grand Final';
+  teamA: TeamId;
+  teamB: TeamId;
+  winner: TeamId;
+  margin: string;
+}
+
+export interface SeasonVerdict {
+  champion: TeamId;
+  runnerUp: TeamId;
+  championHeadline: string;
+  championReason: string;
+  bestBattingTeam: TeamId;
+  bestBowlingTeam: TeamId;
+  bestValueBuy: { playerName: string; teamId: TeamId; priceCr: number } | null;
+  playoffs: PlayoffMatchResult[];
+  rankings: TeamPowerRanking[];
+  decidedBy: 'AI_JUDGE' | 'TOURNAMENT_ENGINE';
+  keyBlocked: boolean;
+  blockReason?: string | null;
+}
+
+export interface AiKeyStatus {
+  hasKey: boolean;
+  keyBlocked: boolean;
+  blockReason: string | null;
+  callsUsed: number;
+  model: string;
+}

@@ -8,12 +8,15 @@ import {
   Wallet,
   Trophy,
   Flame,
+  KeyRound,
 } from 'lucide-react';
+import { AiKeyModal } from './components/AiKeyModal';
 import { AuctionStage } from './components/AuctionStage';
 import { FranchiseGuideView } from './components/FranchiseGuideView';
 import { PlayerPoolExplorer } from './components/PlayerPoolExplorer';
 import { TeamBadge } from './components/TeamBadge';
 import { TeamInspectorModal } from './components/TeamInspectorModal';
+import { WinnerVerdictModal } from './components/WinnerVerdictModal';
 import { FRANCHISES, FRANCHISE_MAP, IPL_DEFAULT_PURSE_CR } from './data/franchises';
 import { AUCTION_PLAYERS } from './data/players';
 import {
@@ -23,13 +26,16 @@ import {
   getMaxAffordableBid,
   pickNextAiBidder,
   pickVoiceLine,
+  simulateSeasonPlayoffs,
 } from './engine/auctionEngine';
 import {
+  AiKeyStatus,
   AuctionLotStatus,
   AuctionPlayer,
   BidEntry,
   FeedEvent,
   MultiplayerRoomSnapshot,
+  SeasonVerdict,
   SimSpeed,
   SoldRecord,
   TeamId,
@@ -86,6 +92,16 @@ export function App() {
   const [unsoldIds, setUnsoldIds] = useState<Set<string>>(new Set());
   const [feed, setFeed] = useState<FeedEvent[]>([]);
   const [inspectedTeamId, setInspectedTeamId] = useState<TeamId | null>(null);
+  const [seasonVerdict, setSeasonVerdict] = useState<SeasonVerdict | null>(null);
+  const [decidingWinner, setDecidingWinner] = useState(false);
+  const [showAiKeyModal, setShowAiKeyModal] = useState(false);
+  const [aiKeyStatus, setAiKeyStatus] = useState<AiKeyStatus>({
+    hasKey: false,
+    keyBlocked: false,
+    blockReason: null,
+    callsUsed: 0,
+    model: 'default',
+  });
 
   // Multiplayer WebSocket state
   const clientPlayerId = useMemo(() => getOrCreateClientId(), []);
@@ -104,6 +120,15 @@ export function App() {
   const lotSeedRef = useRef(1);
   const currentPlayer: AuctionPlayer | null =
     currentIndex < queue.length ? PLAYER_MAP[queue[currentIndex]] : null;
+
+  useEffect(() => {
+    fetch('/api/ai/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setAiKeyStatus(data);
+      })
+      .catch(() => {});
+  }, []);
 
   const pushFeed = useCallback((ev: Omit<FeedEvent, 'id' | 'timestamp'>) => {
     setFeed((prev) => [
@@ -170,6 +195,8 @@ export function App() {
     setSoldRecords({});
     setUnsoldIds(new Set());
     setFeed([]);
+    setSeasonVerdict(null);
+    setDecidingWinner(false);
     setIsPaused(false);
     initSoloLot(0, freshTeams, freshQueue);
   };
@@ -188,6 +215,8 @@ export function App() {
     setSoldRecords({});
     setUnsoldIds(new Set());
     setFeed([]);
+    setSeasonVerdict(null);
+    setDecidingWinner(false);
     setCurrentBidCr(null);
     setHighestBidder(null);
     setBidHistory([]);
@@ -433,6 +462,10 @@ export function App() {
         const data = JSON.parse(event.data);
         if (data.type === 'ERROR') {
           setMpError(data.message);
+        } else if (data.type === 'SEASON_VERDICT') {
+          setSeasonVerdict(data.verdict as SeasonVerdict);
+          if (data.keyStatus) setAiKeyStatus(data.keyStatus as AiKeyStatus);
+          setDecidingWinner(false);
         } else if (data.type === 'ROOM_STATE') {
           const snap = data.snapshot as MultiplayerRoomSnapshot;
           setMpSnapshot(snap);
@@ -638,6 +671,45 @@ export function App() {
     }));
   };
 
+  const handleDecideWinner = async () => {
+    if (decidingWinner) return;
+    setDecidingWinner(true);
+
+    if (isMpActive) {
+      sendWs({
+        type: 'END_AND_DECIDE_WINNER',
+        roomCode: mpSnapshot.roomCode,
+        playerId: clientPlayerId,
+      });
+      return;
+    }
+
+    setIsPaused(true);
+    setLotStatus('AUCTION_COMPLETE');
+    try {
+      const res = await fetch('/api/ai/decide-winner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teams }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSeasonVerdict(data.verdict as SeasonVerdict);
+        if (data.keyStatus) setAiKeyStatus(data.keyStatus as AiKeyStatus);
+        setDecidingWinner(false);
+        return;
+      }
+    } catch {
+      // Fallback to local engine if backend unreachable
+    }
+    const ratingMap: Record<string, number> = {};
+    AUCTION_PLAYERS.forEach((p) => {
+      ratingMap[p.id] = p.rating;
+    });
+    setSeasonVerdict(simulateSeasonPlayoffs(teams, ratingMap));
+    setDecidingWinner(false);
+  };
+
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <header
@@ -718,6 +790,36 @@ export function App() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              onClick={() => setShowAiKeyModal(true)}
+              className="btn-ipl-ghost"
+              style={{
+                padding: '7px 11px',
+                fontSize: 12,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                borderColor: aiKeyStatus.keyBlocked
+                  ? 'rgba(239,68,68,0.55)'
+                  : aiKeyStatus.hasKey
+                    ? 'rgba(16,185,129,0.5)'
+                    : 'rgba(255,255,255,0.14)',
+                color: aiKeyStatus.keyBlocked
+                  ? '#fca5a5'
+                  : aiKeyStatus.hasKey
+                    ? '#6ee7b7'
+                    : '#e2e8f0',
+              }}
+              title="AI Judge & API Key Quota Guard status"
+            >
+              <KeyRound size={13} />
+              {aiKeyStatus.keyBlocked
+                ? 'Key Blocked'
+                : aiKeyStatus.hasKey
+                  ? 'AI Judge: ON'
+                  : 'AI Judge'}
+            </button>
+
             <button
               onClick={toggleMute}
               className="btn-ipl-ghost"
@@ -847,6 +949,8 @@ export function App() {
                 initSoloLot(nextIdx, teams, queue);
               }}
               onInspectTeam={setInspectedTeamId}
+              decidingWinner={decidingWinner}
+              onDecideWinner={handleDecideWinner}
             />
 
             <aside style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -990,6 +1094,21 @@ export function App() {
           allowPersonaEdit={mode === 'SOLO'}
           onClose={() => setInspectedTeamId(null)}
           onUpdatePersona={handleUpdatePersona}
+        />
+      )}
+
+      {seasonVerdict && (
+        <WinnerVerdictModal
+          verdict={seasonVerdict}
+          onClose={() => setSeasonVerdict(null)}
+        />
+      )}
+
+      {showAiKeyModal && (
+        <AiKeyModal
+          status={aiKeyStatus}
+          onUpdatedStatus={setAiKeyStatus}
+          onClose={() => setShowAiKeyModal(false)}
         />
       )}
     </div>

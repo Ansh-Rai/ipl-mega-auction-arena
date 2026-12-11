@@ -19,12 +19,14 @@ import {
   FeedEvent,
   MultiplayerRoomSnapshot,
   RoomSlotInfo,
+  SeasonVerdict,
   SimSpeed,
   SoldRecord,
   TeamId,
   TeamLiveState,
 } from '../src/types';
 import { formatCr, getNextBidAmount, roundCr } from '../src/utils/format';
+import { decideSeasonWinnerWithAi, getAiKeyStatus, setActiveApiKey } from './aiService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -450,6 +452,35 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+app.get('/api/ai/status', (_req, res) => {
+  res.json(getAiKeyStatus());
+});
+
+app.post('/api/ai/set-key', (req, res) => {
+  const key = String(req.body?.apiKey || '').trim();
+  if (!key) {
+    res.status(400).json({ error: 'API key is required.' });
+    return;
+  }
+  const status = setActiveApiKey(key);
+  res.json(status);
+});
+
+app.post('/api/ai/decide-winner', async (req, res) => {
+  try {
+    const teamsPayload = req.body?.teams as Record<TeamId, TeamLiveState> | undefined;
+    const overrideKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined;
+    if (!teamsPayload) {
+      res.status(400).json({ error: 'Missing teams payload.' });
+      return;
+    }
+    const verdict: SeasonVerdict = await decideSeasonWinnerWithAi(teamsPayload, overrideKey);
+    res.json({ verdict, keyStatus: getAiKeyStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to decide winner' });
+  }
+});
+
 app.use(express.static(DIST_DIR));
 app.get('/{*splat}', (_req, res) => {
   res.sendFile(path.join(DIST_DIR, 'index.html'));
@@ -660,6 +691,24 @@ wss.on('connection', (ws) => {
         room.queue = [...before, targetId, ...after];
         initLot(room, room.lotIndex + 1);
         broadcastRoom(room);
+        return;
+      }
+
+      if (msg.type === 'END_AND_DECIDE_WINNER' && boundPlayerId === room.hostPlayerId) {
+        room.phase = 'COMPLETE';
+        room.lotStatus = 'AUCTION_COMPLETE';
+        room.isPaused = true;
+        broadcastRoom(room);
+        decideSeasonWinnerWithAi(room.teams)
+          .then((verdict) => {
+            const payload = JSON.stringify({ type: 'SEASON_VERDICT', verdict, keyStatus: getAiKeyStatus() });
+            for (const clientWs of room.clients.keys()) {
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.send(payload);
+              }
+            }
+          })
+          .catch(() => {});
       }
     } catch {
       // ignore malformed messages

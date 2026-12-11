@@ -17,6 +17,8 @@ import {
   LogOut,
   PlusCircle,
   DoorOpen,
+  Trophy,
+  Loader2,
 } from 'lucide-react';
 import { FRANCHISES, FRANCHISE_MAP } from '../data/franchises';
 import { getMaxAffordableBid } from '../engine/auctionEngine';
@@ -82,6 +84,8 @@ interface AuctionStageProps {
   onInstantResolve: () => void;
   onNextLot: () => void;
   onInspectTeam: (teamId: TeamId) => void;
+  decidingWinner: boolean;
+  onDecideWinner: () => void;
 }
 
 export const AuctionStage: React.FC<AuctionStageProps> = ({
@@ -124,6 +128,8 @@ export const AuctionStage: React.FC<AuctionStageProps> = ({
   onInstantResolve,
   onNextLot,
   onInspectTeam,
+  decidingWinner,
+  onDecideWinner,
 }) => {
   const [lobbyTab, setLobbyTab] = useState<'SOLO' | 'MULTIPLAYER'>(
     initialJoinCode ? 'MULTIPLAYER' : 'SOLO'
@@ -574,13 +580,23 @@ export const AuctionStage: React.FC<AuctionStageProps> = ({
 
   if (lotStatus === 'AUCTION_COMPLETE' || !player) {
     return (
-      <div className="ipl-panel-gold" style={{ padding: 32, textAlign: 'center' }}>
-        <h2 className="font-display gold-shimmer-text" style={{ fontSize: 44, margin: 0 }}>
+      <div className="ipl-panel-gold stadium-grid-bg" style={{ padding: 34, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+        <Trophy size={48} color="#ffd970" />
+        <h2 className="font-display gold-shimmer-text" style={{ fontSize: 46, margin: 0, lineHeight: 1 }}>
           MEGA AUCTION COMPLETE!
         </h2>
-        <p style={{ color: '#cbd5e1', fontSize: 14 }}>
-          All {totalLots} players have gone under the hammer. Click any franchise on the right to inspect their final squad, Best Playing XII, and squad grade!
+        <p style={{ color: '#cbd5e1', fontSize: 14, maxWidth: 560, margin: 0 }}>
+          All squads are locked! Run the AI Season Judge &amp; Playoff Simulator to crown the IPL Champion, or click any franchise on the right to inspect their squad.
         </p>
+        <button
+          onClick={onDecideWinner}
+          disabled={decidingWinner}
+          className="btn-ipl-primary"
+          style={{ padding: '13px 26px', fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 8 }}
+        >
+          {decidingWinner ? <Loader2 size={18} className="animate-spin" /> : <Trophy size={18} />}
+          {decidingWinner ? 'Evaluating All 10 Squads...' : 'Reveal AI Season Champion & Rankings'}
+        </button>
       </div>
     );
   }
@@ -721,6 +737,19 @@ export const AuctionStage: React.FC<AuctionStageProps> = ({
                 Next Lot
               </button>
             </>
+          )}
+
+          {isHost && (
+            <button
+              onClick={onDecideWinner}
+              disabled={decidingWinner}
+              className="btn-ipl-primary"
+              style={{ padding: '6px 12px', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              title="Finish auction and run AI Season Champion verdict"
+            >
+              {decidingWinner ? <Loader2 size={13} className="animate-spin" /> : <Trophy size={13} />}
+              {decidingWinner ? 'Judging...' : 'Decide Winner'}
+            </button>
           )}
         </div>
       </div>

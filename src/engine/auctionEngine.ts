@@ -8,9 +8,12 @@ import {
 import {
   AuctionPlayer,
   PlayerRole,
+  PlayoffMatchResult,
+  SeasonVerdict,
   SquadPlayer,
   TeamId,
   TeamLiveState,
+  TeamPowerRanking,
 } from '../types';
 import { roundCr } from '../utils/format';
 
@@ -268,5 +271,133 @@ export function analyzeTeamSquad(team: TeamLiveState) {
     impactSub,
     balanceScore: Math.min(100, score),
     grade,
+  };
+}
+
+/**
+ * Evaluates all 10 squads' batting, bowling, depth & balance and simulates
+ * IPL Playoffs (Q1, Eliminator, Q2, Grand Final) as the built-in winner engine
+ * or deterministic fallback when external AI credits are unavailable/blocked.
+ */
+export function simulateSeasonPlayoffs(
+  teams: Record<TeamId, TeamLiveState>,
+  playerRatingMap: Record<string, number>
+): SeasonVerdict {
+  const scored: TeamPowerRanking[] = (Object.keys(teams) as TeamId[]).map((tid) => {
+    const team = teams[tid];
+    const analysis = analyzeTeamSquad(team);
+    const xi = analysis.bestXi;
+
+    const getRating = (p: SquadPlayer) => playerRatingMap[p.id] ?? 82;
+
+    const batters = xi.filter((p) => p.role === 'BAT' || p.role === 'WK' || p.role === 'ALL');
+    const bowlers = xi.filter((p) => p.role === 'PACE' || p.role === 'SPIN' || p.role === 'ALL');
+
+    const batSum = batters.reduce((s, p) => s + getRating(p) * (p.role === 'ALL' ? 0.78 : 1), 0);
+    const bowlSum = bowlers.reduce((s, p) => s + getRating(p) * (p.role === 'ALL' ? 0.75 : 1), 0);
+
+    const battingScore = Math.min(99, Math.round(45 + batSum / Math.max(4, batters.length) * 0.52 + Math.min(8, batters.length)));
+    const bowlingScore = Math.min(99, Math.round(45 + bowlSum / Math.max(4, bowlers.length) * 0.52 + Math.min(8, bowlers.length)));
+    const xiStarAvg =
+      xi.length > 0 ? xi.reduce((s, p) => s + getRating(p), 0) / xi.length : 72;
+    const squadDepthBonus = Math.min(8, team.squad.length * 0.4);
+
+    const powerScore = Math.min(
+      99,
+      Math.round(
+        battingScore * 0.34 +
+          bowlingScore * 0.34 +
+          analysis.balanceScore * 0.22 +
+          xiStarAvg * 0.1 +
+          squadDepthBonus * 0.4
+      )
+    );
+
+    const topNames = xi.slice(0, 3).map((p) => p.name).join(', ');
+    const verdict =
+      xi.length === 0
+        ? 'Incomplete roster — no players acquired yet.'
+        : `Led by ${topNames}; Batting ${battingScore}, Bowling ${bowlingScore}, Balance ${analysis.grade}.`;
+
+    return {
+      rank: 0,
+      teamId: tid,
+      powerScore,
+      battingScore,
+      bowlingScore,
+      balanceScore: analysis.balanceScore,
+      grade: analysis.grade,
+      verdict,
+    };
+  });
+
+  scored.sort((a, b) => b.powerScore - a.powerScore || b.bowlingScore - a.bowlingScore);
+  scored.forEach((s, idx) => {
+    s.rank = idx + 1;
+  });
+
+  const bestBattingTeam = [...scored].sort((a, b) => b.battingScore - a.battingScore)[0].teamId;
+  const bestBowlingTeam = [...scored].sort((a, b) => b.bowlingScore - a.bowlingScore)[0].teamId;
+
+  // Best value buy = highest (rating / priceCr) among players bought >= ₹1 Cr
+  let bestValueBuy: SeasonVerdict['bestValueBuy'] = null;
+  let bestRatio = -1;
+  (Object.keys(teams) as TeamId[]).forEach((tid) => {
+    for (const p of teams[tid].squad) {
+      const rating = playerRatingMap[p.id] ?? 80;
+      const ratio = rating / Math.max(0.5, p.priceCr);
+      if (rating >= 85 && ratio > bestRatio) {
+        bestRatio = ratio;
+        bestValueBuy = { playerName: p.name, teamId: tid, priceCr: p.priceCr };
+      }
+    }
+  });
+
+  const playMatch = (
+    stage: PlayoffMatchResult['stage'],
+    a: TeamPowerRanking,
+    b: TeamPowerRanking
+  ): PlayoffMatchResult => {
+    const diff = a.powerScore - b.powerScore;
+    const probA = Math.min(0.84, Math.max(0.16, 0.5 + diff * 0.03));
+    const aWins = Math.random() < probA;
+    const winner = aWins ? a.teamId : b.teamId;
+    const margins = ['by 6 wickets', 'by 14 runs', 'in a last-over thriller', 'by 4 wickets', 'by 21 runs'];
+    const margin = margins[Math.floor(Math.random() * margins.length)];
+    return { stage, teamA: a.teamId, teamB: b.teamId, winner, margin };
+  };
+
+  const t1 = scored[0];
+  const t2 = scored[1];
+  const t3 = scored[2];
+  const t4 = scored[3];
+
+  const q1 = playMatch('Qualifier 1', t1, t2);
+  const q1Loser = q1.winner === t1.teamId ? t2 : t1;
+  const elim = playMatch('Eliminator', t3, t4);
+  const elimWinner = elim.winner === t3.teamId ? t3 : t4;
+  const q2 = playMatch('Qualifier 2', q1Loser, elimWinner);
+  const f1 = scored.find((s) => s.teamId === q1.winner)!;
+  const f2 = scored.find((s) => s.teamId === q2.winner)!;
+  const finalMatch = playMatch('Grand Final', f1, f2);
+
+  const champion = finalMatch.winner;
+  const runnerUp = champion === f1.teamId ? f2.teamId : f1.teamId;
+  const champTeam = teams[champion];
+  const champStars = champTeam.squad.slice(0, 3).map((p) => p.name).join(', ') || champion;
+
+  return {
+    champion,
+    runnerUp,
+    championHeadline: `${champion} Crowned IPL Auction Champions!`,
+    championReason: `${champion} defeated ${runnerUp} ${finalMatch.margin} in the Grand Final behind a balanced core (${champStars}) and league-leading squad depth.`,
+    bestBattingTeam,
+    bestBowlingTeam,
+    bestValueBuy,
+    playoffs: [q1, elim, q2, finalMatch],
+    rankings: scored,
+    decidedBy: 'TOURNAMENT_ENGINE',
+    keyBlocked: false,
+    blockReason: null,
   };
 }
